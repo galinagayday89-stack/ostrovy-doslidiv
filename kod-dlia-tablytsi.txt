@@ -1,0 +1,116 @@
+/**
+ * «Острови дослідів» — коди доступу. Один код — один пристрій.
+ * Створено © Галина Гайдай
+ * Вставте цей код у Google Таблицю: Розширення → Apps Script.
+ */
+const ARKUSH = 'Коди';
+const SHAPKA = ['Код', 'Стан', 'Покупець', 'Дата активації', 'Пристрій', 'Примітка'];
+
+// Меню в таблиці
+function onOpen() {
+  SpreadsheetApp.getUi().createMenu('Острови дослідів')
+    .addItem('1. Підготувати таблицю', 'pidhotuvaty')
+    .addItem('2. Створити 10 кодів', 'stvoryty10')
+    .addItem('Звільнити код (новий пристрій)', 'zvilnyty')
+    .addItem('Вимкнути код', 'vymknuty')
+    .addToUi();
+}
+
+function arkush_() {
+  const t = SpreadsheetApp.getActiveSpreadsheet();
+  let a = t.getSheetByName(ARKUSH);
+  if (!a) {
+    a = t.insertSheet(ARKUSH);
+    a.getRange(1, 1, 1, SHAPKA.length).setValues([SHAPKA]).setFontWeight('bold');
+    a.setFrozenRows(1);
+  }
+  return a;
+}
+
+function pidhotuvaty() {
+  arkush_();
+  SpreadsheetApp.getUi().alert('Готово! Аркуш «Коди» створено. Тепер створіть коди.');
+}
+
+function novyiKod_() {
+  // без схожих знаків: 0 і O, 1 і I
+  const z = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  let k = '';
+  for (let i = 0; i < 8; i++) k += z.charAt(Math.floor(Math.random() * z.length));
+  return 'OD-' + k.slice(0, 4) + '-' + k.slice(4);
+}
+
+function stvoryty10() {
+  const a = arkush_();
+  const ye = {};
+  if (a.getLastRow() > 1) a.getRange(2, 1, a.getLastRow() - 1, 1).getValues().forEach(function (r) { ye[r[0]] = 1; });
+  const novi = [];
+  while (novi.length < 10) {
+    const k = novyiKod_();
+    if (!ye[k]) { ye[k] = 1; novi.push([k, 'вільний', '', '', '', '']); }
+  }
+  a.getRange(a.getLastRow() + 1, 1, novi.length, SHAPKA.length).setValues(novi);
+  SpreadsheetApp.getUi().alert('Додано 10 нових кодів.');
+}
+
+function vybranyi_() {
+  const a = arkush_();
+  const ui = SpreadsheetApp.getUi();
+  if (SpreadsheetApp.getActiveSheet().getName() !== ARKUSH) { ui.alert('Відкрийте аркуш «Коди» і виберіть рядок із кодом.'); return null; }
+  const r = a.getActiveCell().getRow();
+  const k = r > 1 ? String(a.getRange(r, 1).getValue()) : '';
+  if (!k) { ui.alert('Виберіть клітинку в рядку з потрібним кодом.'); return null; }
+  return { a: a, r: r, k: k, ui: ui };
+}
+
+function zvilnyty() {
+  const v = vybranyi_();
+  if (!v) return;
+  if (v.ui.alert('Звільнити код ' + v.k + '?', 'Його можна буде активувати на новому пристрої.', v.ui.ButtonSet.YES_NO) !== v.ui.Button.YES) return;
+  v.a.getRange(v.r, 2).setValue('вільний');
+  v.a.getRange(v.r, 4, 1, 2).setValues([['', '']]);
+}
+
+function vymknuty() {
+  const v = vybranyi_();
+  if (!v) return;
+  if (v.ui.alert('Вимкнути код ' + v.k + '?', 'Він перестане працювати.', v.ui.ButtonSet.YES_NO) !== v.ui.Button.YES) return;
+  v.a.getRange(v.r, 2).setValue('вимкнено');
+}
+
+function vidpovid_(o) {
+  return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON);
+}
+
+// Сюди звертається сайт
+function doGet(e) {
+  const p = (e && e.parameter) || {};
+  if (!p.action) return vidpovid_({ ok: true, info: 'Острови дослідів: таблицю під’єднано.' });
+  const kod = String(p.code || '').trim().toUpperCase();
+  const prystrii = String(p.device || '').trim().slice(0, 80);
+  if (!/^OD-[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(kod) || !/^[A-Za-z0-9-]{8,80}$/.test(prystrii)) return vidpovid_({ ok: false, error: 'nocode' });
+  const zamok = LockService.getScriptLock();
+  if (!zamok.tryLock(15000)) return vidpovid_({ ok: false, error: 'busy' });
+  try {
+    const a = arkush_();
+    const n = a.getLastRow();
+    if (n < 2) return vidpovid_({ ok: false, error: 'nocode' });
+    const d = a.getRange(2, 1, n - 1, SHAPKA.length).getValues();
+    for (let i = 0; i < d.length; i++) {
+      if (String(d[i][0]).trim().toUpperCase() !== kod) continue;
+      if (String(d[i][1]).trim().toLowerCase() === 'вимкнено') return vidpovid_({ ok: false, error: 'blocked' });
+      const bulo = String(d[i][4]).trim();
+      if (bulo && bulo !== prystrii) return vidpovid_({ ok: false, error: 'used' });
+      if (!bulo) {
+        if (p.action !== 'activate') return vidpovid_({ ok: false, error: 'used' });
+        a.getRange(i + 2, 2).setValue('активовано');
+        a.getRange(i + 2, 4, 1, 2).setValues([[new Date(), prystrii]]);
+        SpreadsheetApp.flush();
+      }
+      return vidpovid_({ ok: true });
+    }
+    return vidpovid_({ ok: false, error: 'nocode' });
+  } finally {
+    zamok.releaseLock();
+  }
+}
